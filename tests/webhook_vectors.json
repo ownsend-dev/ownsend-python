@@ -1,0 +1,5 @@
+{
+  "body": "{\"type\":\"email.delivered\",\"id\":\"evt_em_01M976F6YNPKKBE4TGS9VW0RTG_rc_01M976F6ZQ2X3B_delivered\",\"created_at\":\"2026-12-06T10:21:09.108Z\",\"api_version\":\"2026-12-01\",\"data\":{\"email\":{\"id\":\"em_01M976F6YNPKKBE4TGS9VW0RTG\",\"from\":\"Shop <noreply@mail.example.com>\",\"to\":[\"ann@example.org\"],\"subject\":\"Your receipt — café\",\"created_at\":\"2026-12-06T10:21:04.512Z\",\"message_id\":\"<abc@mail.example.com>\"},\"recipient\":{\"address\":\"ann@example.org\",\"status\":\"delivered\",\"terminal\":true,\"reason\":null,\"at\":\"2026-12-06T10:21:09.108Z\"}}}",
+  "header": "t=1765016469,v1=bc020f92a18c1292efbd34e3891c0055b21994dc9547f6af4d5de13eccfacb40",
+  "header_two": "t=1765016469,v1=be2338daa323d2a67c3fd916e73a74f4c84b3bd5a23fe9a5718aaf05f0ca7fb6,v1=34ae2b2d4584266bfeba00004517d98d2e61637be1d9105fb2477a9f0cb4c948"
+}

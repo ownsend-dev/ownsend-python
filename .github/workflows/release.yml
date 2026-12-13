@@ -1,0 +1,96 @@
+# A release: push a tag v<version> matching __version__ in src/ownsend/_version.py. The tests run first (test.yml),
+# then the wheel and the source archive are built, published to PyPI and attached to a GitHub release.
+#
+# PyPI: trusted publishing (OIDC), so no PyPI token lives in this repository. The trusted publisher is set on pypi.org:
+# project `ownsend` → Publishing → GitHub, owner ownsend-dev, repository ownsend-python, workflow release.yml,
+# environment pypi. (Before the first release it is a "pending publisher", added from the account's Publishing page.)
+name: release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
+  build:
+    needs: test
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      pre: ${{ steps.v.outputs.pre }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: The tag is the package's version
+        id: v
+        run: |
+          set -euo pipefail
+          version=$(python -c "import re, pathlib; print(re.search(r'__version__ = \"([^\"]+)\"', pathlib.Path('src/ownsend/_version.py').read_text()).group(1))")
+          [ "$GITHUB_REF" = "refs/tags/v$version" ] || { echo "::error::The tag is ${GITHUB_REF#refs/tags/}, _version.py says $version."; exit 1; }
+          {
+            echo "version=$version"
+            echo "pre=$(python -c "import re, sys; print('' if re.fullmatch(r'[0-9]+(\.[0-9]+)*', sys.argv[1]) else 'yes')" "$version")"
+          } >> "$GITHUB_OUTPUT"
+      - run: python -m pip install build
+      - run: python -m build
+      - name: The wheel holds the package and its type marker
+        run: |
+          python - <<'PY'
+          import glob, sys, zipfile
+          names = set(zipfile.ZipFile(glob.glob("dist/*.whl")[0]).namelist())
+          missing = [f for f in ("ownsend/__init__.py", "ownsend/_client.py", "ownsend/webhooks.py", "ownsend/types.py", "ownsend/py.typed") if f not in names]
+          if missing:
+              sys.exit(f"::error::The wheel has no {', '.join(missing)}.")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    # PyPI trusted publishing (OIDC) only accepts GitHub-hosted runners.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: pypi
+    permissions:
+      id-token: write   # PyPI trusted publishing
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      # (a re-run after PyPI took it: the files are there already, and PyPI refuses them twice)
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true
+
+  github-release:
+    needs: [build, publish]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write   # the GitHub release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            gh release upload "v$VERSION" dist/* --clobber
+            exit 0
+          fi
+          gh release create "v$VERSION" --verify-tag ${{ needs.build.outputs.pre && '--prerelease' || '' }} \
+            --title "ownsend $VERSION" \
+            --notes "PyPI: \`pip install ownsend==$VERSION\`." \
+            dist/*
