@@ -83,10 +83,14 @@ def test_inbound_list_and_poll_answer(client: Ownsend) -> None:
     page = client.inbound.list(limit=5)
     assert page["object"] == "list"
     poll = client.inbound.poll("ic_0", limit=5)
-    for i, message in enumerate(poll):
+    seen = 0
+    for message in poll:
         assert message["object"] == "inbound"
-        if i == 6:
+        seen += 1
+        if seen == 7:
             break
+    # Whatever the list shows, the poll from the start finds too.
+    assert seen >= min(len(page["data"]), 7)
     assert poll.cursor.startswith("ic_")
 
 

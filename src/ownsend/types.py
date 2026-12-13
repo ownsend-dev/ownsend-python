@@ -310,10 +310,20 @@ class EmailEventData(TypedDict, total=False):
     truncated: bool
 
 
+EmailEventType = Literal[
+    "email.sent",
+    "email.delivered",
+    "email.delivery_delayed",
+    "email.bounced",
+    "email.complained",
+    "email.failed",
+    "email.suppressed",
+    "email.unknown",
+]
+
+
 class EmailEvent(TypedDict):
-    #: email.sent, email.delivered, email.delivery_delayed, email.bounced, email.complained, email.failed,
-    #: email.suppressed, email.unknown.
-    type: str
+    type: EmailEventType
     id: str
     created_at: str
     api_version: str
@@ -356,5 +366,5 @@ class AlertEvent(TypedDict):
     data: AlertData
 
 
-#: What ``webhooks.verify`` returns. Read ``event["type"]`` to know which one it is.
+#: What ``webhooks.verify`` returns. Comparing ``event["type"]`` with a name tells a type checker which one it is.
 WebhookEvent = EmailEvent | InboundEvent | AlertEvent

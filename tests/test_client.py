@@ -27,6 +27,9 @@ from .conftest import BASE, KEY, Fake, reply
         ("http://127.0.0.1:8787/api", "http://127.0.0.1:8787/api"),
         ("http://[::1]:8787", "http://[::1]:8787/api"),
         ("http://app.localhost:80", "http://app.localhost/api"),
+        ("https://mail.example.com/sub/..", "https://mail.example.com/api"),
+        ("https://mail.example.com/a/./b/../api/", "https://mail.example.com/a/api"),
+        ("https://mail.example.com/../..", "https://mail.example.com/api"),
     ],
 )
 def test_normalises_the_base_url(given: str, out: str) -> None:
@@ -73,6 +76,19 @@ def test_needs_a_key_and_a_base_url_from_arguments_or_the_environment(monkeypatc
 
 def test_the_key_is_not_in_the_repr(client: Ownsend) -> None:
     assert KEY not in repr(client) and "mail.example.com" in repr(client)
+
+
+def test_a_key_copied_with_a_line_break_is_trimmed_and_one_that_cannot_be_a_key_is_refused_without_quoting_it(fake: Fake) -> None:
+    c = Ownsend(f"  {KEY}\r\n", base_url=BASE, http_client=httpx.Client(transport=httpx.MockTransport(fake)))
+    fake.push(reply(200, {"object": "email", "id": "em_1"}))
+    c.emails.get("em_1")
+    assert fake.seen[0].headers["authorization"] == f"Bearer {KEY}"
+    for bad in (f"{KEY[:20]}\n{KEY[20:]}", f"{KEY[:20]} {KEY[20:]}", f"{KEY}é", f"{KEY}\x00"):
+        with pytest.raises(OwnsendConfigError) as e:
+            Ownsend(bad, base_url=BASE)
+        assert KEY[:20] not in str(e.value) and "copied" in str(e.value)
+    with pytest.raises(OwnsendConfigError, match="Missing API key"):
+        Ownsend(" \n", base_url=BASE)
 
 
 def test_extra_headers_in_any_case_cannot_replace_or_double_the_key(fake: Fake) -> None:
@@ -147,6 +163,7 @@ def test_send_bytes_become_base64_a_datetime_becomes_utc_and_the_idempotency_key
                 {"filename": "c.bin", "content": bytearray([255, 0, 1])},
                 {"filename": "d.bin", "content": memoryview(b"\xff\x00\x01")},
                 {"filename": "e.bin", "content": [255, 0, 1]},
+                {"filename": "f.bin", "content": range(3)},
             ],
         },
         idempotency_key="order-1",
@@ -174,6 +191,7 @@ def test_send_bytes_become_base64_a_datetime_becomes_utc_and_the_idempotency_key
             {"filename": "c.bin", "content": "/wAB"},
             {"filename": "d.bin", "content": "/wAB"},
             {"filename": "e.bin", "content": "/wAB"},
+            {"filename": "f.bin", "content": "AAEC"},
         ],
     }
 
@@ -304,10 +322,15 @@ def test_a_200_that_is_not_json_is_application_error_not_a_crash(client: Ownsend
     with pytest.raises(OwnsendError, match="text/html") as e:
         client.emails.get("em_1")
     assert (e.value.status_code, e.value.name, e.value.request_id) == (200, "application_error", "req_9")
-    fake.push(httpx.Response(200, content=b"\xff\xfe"))
-    with pytest.raises(OwnsendError) as e:
-        client.emails.get("em_1")
-    assert e.value.name == "application_error"
+    # Not UTF-8, a number JSON does not have, nothing at all, and JSON that is not an object.
+    for body in (b"\xff\xfe", b'{"id":NaN}', b"", b"null", b'["em_1"]'):
+        fake.push(httpx.Response(200, content=body), httpx.Response(200, content=body))
+        with pytest.raises(OwnsendError) as e:
+            client.emails.get("em_1")
+        assert (e.value.status_code, e.value.name) == (200, "application_error")
+        with pytest.raises(OwnsendError) as e:
+            client.emails.send({"to": "a@example.org"})
+        assert (e.value.status_code, e.value.name) == (200, "application_error")
 
 
 def test_an_http_date_retry_after_is_not_mistaken_for_seconds(client: Ownsend, fake: Fake) -> None:
@@ -321,7 +344,7 @@ def test_an_http_date_retry_after_is_not_mistaken_for_seconds(client: Ownsend, f
     with pytest.raises(OwnsendError) as e:
         client.emails.send({"to": "a@example.org"})
     assert (e.value.name, e.value.retry_after) == ("application_error", 30)
-    for odd in ("1.5", "12abc", "-3", ""):
+    for odd in ("1.5", "12abc", "-3", "", "9" * 5000):
         fake.push(httpx.Response(503, content=b"busy", headers={"Retry-After": odd}))
         with pytest.raises(OwnsendError) as e:
             client.emails.send({"to": "a@example.org"})
@@ -412,6 +435,9 @@ def test_inbound_lists_with_the_query_it_was_given_and_reads_a_message_its_raw_f
         ('attachment; filename="a \\"quoted\\" name.txt"', 'a "quoted" name.txt'),
         ("attachment; filename=\"fallback.txt\"; filename*=UTF-8''bad%FFbytes.txt", "fallback.txt"),
         ('attachment; filename=""', None),
+        ("attachment; filename=good.txt; filename*=UTF-8''bad%ZZ.txt", "good.txt"),
+        ("attachment; filename=good.txt; filename*=UTF-8''cut%4", "good.txt"),
+        ("attachment; filename*=utf-8''na%C3%AFve%20file.txt", "naïve file.txt"),
     ],
 )
 def test_the_filename_of_a_download(client: Ownsend, fake: Fake, header: str | None, name: str | None) -> None:
@@ -510,3 +536,12 @@ def _typing(client: Ownsend) -> list[str]:
     message = client.inbound.get("in_1")
     subject: str | None = message["subject"]
     return [sent["id"], sender, subject or "", *statuses, *(a["filename"] for a in message["attachments"])]
+
+
+def _event_typing(event: ownsend.WebhookEvent) -> str:
+    # Comparing the type narrows the union: each branch reads fields only its event has.
+    if event["type"] == "inbound.received":
+        return event["data"]["inbound"]["id"]
+    if event["type"] == "alert.opened" or event["type"] == "alert.resolved" or event["type"] == "alert.test":
+        return event["data"]["kind"]
+    return event["data"]["recipient"]["address"]

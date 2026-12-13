@@ -28,9 +28,10 @@ from .types import (
     SendEmailParams,
     SendEmailResponse,
 )
-from .webhooks import Webhooks
+from .webhooks import Webhooks, _not_json
 
-#: Seconds. A send waits for Cloudflare's answer (Ownsend gives up after 15 seconds and answers 202).
+#: Seconds, for each step of a request (connecting, sending, waiting for the answer). A send waits for Cloudflare's
+#: answer; Ownsend gives up on it after 15 seconds and answers 202.
 DEFAULT_TIMEOUT = 30.0
 
 _LOCAL = {"localhost", "127.0.0.1", "::1"}
@@ -54,8 +55,15 @@ def normalize_base_url(value: str) -> str:
     origin = f"{u.scheme}://{f'[{host}]' if ':' in host else host}"
     if port is not None and port != (443 if u.scheme == "https" else 80):
         origin += f":{port}"
-    path = u.path.rstrip("/")
-    return origin + (path or "/api")
+    # Dot segments are resolved first, as the HTTP client would do when sending: /sub/.. is the root, so /api.
+    segments: list[str] = []
+    for s in u.path.split("/"):
+        if s == "..":
+            if segments:
+                segments.pop()
+        elif s not in ("", "."):
+            segments.append(s)
+    return origin + ("/" + "/".join(segments) if segments else "/api")
 
 
 def _seg(value: str) -> str:
@@ -73,8 +81,8 @@ def _iso(value: str | datetime) -> str:
 def _wire_attachment(a: Mapping[str, Any]) -> dict[str, Any]:
     out = dict(a)
     content = out.get("content")
-    # A list of byte values is what Resend's Python SDK takes (list(f.read())).
-    if isinstance(content, (bytes, bytearray, memoryview, list, tuple)):
+    # A sequence of byte values is what Resend's Python SDK takes (list(f.read())).
+    if isinstance(content, (bytes, bytearray, memoryview)) or (isinstance(content, Sequence) and not isinstance(content, str)):
         out["content"] = base64.b64encode(bytes(content)).decode("ascii")
     return out
 
@@ -97,7 +105,7 @@ def _filename(header: str | None) -> str | None:
     if not header:
         return None
     star = _FILENAME_STAR.search(header)
-    if star:
+    if star and not re.search(r"%(?![0-9A-Fa-f]{2})", star.group(1)):
         try:
             return unquote_to_bytes(star.group(1).strip()).decode("utf-8")
         except UnicodeDecodeError:
@@ -113,8 +121,12 @@ class _Core:
 
     def __init__(self, api_key: str | None, base_url: str | None, headers: Mapping[str, str] | None) -> None:
         key = api_key if api_key is not None else os.environ.get("OWNSEND_API_KEY") or None
+        key = key.strip() if isinstance(key, str) else key
         if not key:
             raise OwnsendConfigError("Missing API key: pass it as Ownsend(key, base_url=…) or set OWNSEND_API_KEY.")
+        # Said without the key: an HTTP library refusing it as a header value would quote it in its error.
+        if not isinstance(key, str) or not re.fullmatch(r"[\x21-\x7e]+", key):
+            raise OwnsendConfigError("The API key has a space, a line break or a character no key has: check how it was copied.")
         base = base_url if base_url is not None else os.environ.get("OWNSEND_BASE_URL") or None
         if not base:
             raise OwnsendConfigError(
@@ -175,12 +187,15 @@ class _Core:
                 filename=_filename(res.headers.get("Content-Disposition")),
             )
         try:
-            return json.loads(res.content.decode("utf-8")) if res.content else None
+            data = json.loads(res.content.decode("utf-8"), parse_constant=_not_json)
+            if not isinstance(data, dict):
+                raise ValueError("not a JSON object")
+            return data
         except ValueError:
             raise OwnsendError(
                 status_code=res.status_code,
                 name=ErrorNames.APPLICATION_ERROR,
-                message=f"Expected JSON from {path}, got {res.headers.get('Content-Type') or 'no content type'}. "
+                message=f"Expected a JSON object from {path}, got {res.headers.get('Content-Type') or 'no content type'}. "
                 "Is the base URL your Ownsend install?",
                 request_id=request_id,
             ) from None
@@ -188,10 +203,10 @@ class _Core:
 
 def _decode_error(res: httpx.Response, request_id: str | None) -> OwnsendError:
     retry = (res.headers.get("Retry-After") or "").strip()
-    retry_after = int(retry) if re.fullmatch(r"[0-9]+", retry) else None
+    retry_after = int(retry) if re.fullmatch(r"[0-9]{1,9}", retry) else None
     parsed: Any = None
     try:
-        parsed = json.loads(res.content.decode("utf-8"))
+        parsed = json.loads(res.content.decode("utf-8"), parse_constant=_not_json)
     except ValueError:
         pass
     if isinstance(parsed, dict) and isinstance(parsed.get("name"), str):
@@ -257,8 +272,8 @@ class Ownsend:
         http_client: httpx.Client | None = None,
     ) -> None:
         """
-        :param timeout: seconds for a whole request; 30 by default. With your own ``http_client``, its timeout applies
-            unless you give one here.
+        :param timeout: seconds for each step of a request (connecting, sending, waiting for the answer); 30 by
+            default. With your own ``http_client``, its timeout applies unless you give one here.
         :param headers: extra headers on every request.
         :param http_client: your own ``httpx.Client`` (proxies, certificates, a transport for tests). You close it.
         """

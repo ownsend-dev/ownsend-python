@@ -64,7 +64,7 @@ asyncio.run(main())
 
 ### Timeouts and your own HTTP client
 
-A request times out after 30 seconds (`timeout=` to change it). To set proxies or certificates, pass your own `httpx.Client` (or `httpx.AsyncClient`) as `http_client=`; you then close it yourself. The blocking client is also a context manager (`with Ownsend(…) as client:`), which closes its connections on the way out.
+Each step of a request (connecting, sending, waiting for the answer) times out after 30 seconds (`timeout=` to change it). To set proxies or certificates, pass your own `httpx.Client` (or `httpx.AsyncClient`) as `http_client=`; you then close it yourself. The blocking client is also a context manager (`with Ownsend(…) as client:`), which closes its connections on the way out.
 
 ## Coming from Resend
 
